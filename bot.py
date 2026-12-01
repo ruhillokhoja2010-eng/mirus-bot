@@ -166,23 +166,38 @@ def extra_entries():
 def find_answer(text, lang, entries):
     return None, None
 
-# ============ GEMINI ============
+# ============ GEMINI + БЕСПЛАТНЫЙ ИИ ============
 async def ask_gemini(prompt, lang="ru", is_premium=False):
     lang_map = {"ru": "Отвечай на русском.", "tj": "Отвечай на таджикском.", "en": "Answer in English.", "uz": "O'zbek tilida javob ber."}
     system = f"Ты Mirus AI - умный, дружелюбный ассистент. {lang_map.get(lang,'Отвечай на русском.')}"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_KEY}"
-    payload = {"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}], "generationConfig": {"maxOutputTokens": 3000 if is_premium else 1200, "temperature": 0.8}}
+    # 1. Пробуем Gemini
+    if GEMINI_KEY:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+        payload = {"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}], "generationConfig": {"maxOutputTokens": 3000 if is_premium else 1200, "temperature": 0.8}}
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post(url, json=payload, timeout=60) as r:
+                    data = await r.json()
+                    if "candidates" in data:
+                        return data["candidates"][0]["content"]["parts"][0]["text"]
+                    print("Gemini error data:", data)
+        except Exception as e:
+            print("Gemini error", e)
+    # 2. Если Gemini не сработал - бесплатный ИИ, без ключа
     try:
+        import urllib.parse
+        full_prompt = system + "\n\n" + prompt
+        url2 = f"https://text.pollinations.ai/{urllib.parse.quote(full_prompt)}?model=openai"
         async with aiohttp.ClientSession() as s:
-            async with s.post(url, json=payload, timeout=60) as r:
-                data = await r.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
+            async with s.get(url2, timeout=60) as r:
+                txt = await r.text()
+                if txt and len(txt) > 5:
+                    return txt
     except Exception as e:
-        print("Gemini error", e)
-        return None
+        print("Pollinations error", e)
+    return None
 
 async def gen_image(prompt):
-    # Pollinations - бесплатно
     import urllib.parse
     url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt)}?width=1024&height=1024&seed={random.randint(1,999999)}&nologo=true"
     try:
@@ -224,31 +239,12 @@ def lang_keyboard():
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     lang = get_lang(message.from_user.id, message.from_user.language_code)
-    await message.answer(
-        "👋 <b>Привет! Я Mirus AI</b> ✨\n\n"
-        "Я умею:\n"
-        "💬 Отвечать на вопросы\n"
-        "🎨 Рисовать картинки\n"
-        "🌐 Делать САЙТЫ\n"
-        "📊 Делать ПРЕЗЕНТАЦИИ\n"
-        "🎤 Понимать голосовые\n\n"
-        "Просто напиши мне что-нибудь!\n\n"
-        "🎁 <b>Твой подарок:</b> 300 сообщений + 10 картинок + 2 сайта + 1 презентация бесплатно!\n\n"
-        "👑 Хочешь БЕЗЛИМИТ? Жми ниже 👇",
-        reply_markup=main_keyboard(lang), parse_mode="HTML")
+    await message.answer("👋 <b>Привет! Я Mirus AI</b> ✨\n\nЯ умею:\n💬 Отвечать на вопросы\n🎨 Рисовать картинки\n🌐 Делать САЙТЫ\n📊 Делать ПРЕЗЕНТАЦИИ\n🎤 Понимать голосовые\n\nПросто напиши мне что-нибудь!\n\n🎁 <b>Твой подарок:</b> 300 сообщений + 10 картинок + 2 сайта + 1 презентация бесплатно!\n\n👑 Хочешь БЕЗЛИМИТ? Жми ниже 👇", reply_markup=main_keyboard(lang), parse_mode="HTML")
     await message.answer("👑 <b>Premium — от 49 ⭐, дешевле шоколадки!</b>\nБезлимит всё: сообщения, картинки, сайты, презентации.", reply_markup=premium_keyboard(), parse_mode="HTML")
 
 @dp.message(Command("help"))
 async def cmd_help(message: types.Message):
-    await message.answer(
-        "📖 <b>Команды Mirus AI:</b>\n\n"
-        "💬 Просто напиши вопрос — я отвечу\n"
-        "🎨 <code>/img кот в космосе</code> — картинка\n"
-        "🌐 <code>/site кофейня</code> — сайт (бесплатно 2, Premium безлимит)\n"
-        "📊 <code>/ppt история Таджикистана</code> — презентация (бесплатно 1, Premium безлимит)\n"
-        "👑 <code>/premium</code> — Premium\n"
-        "🌍 <code>/lang</code> — язык",
-        parse_mode="HTML")
+    await message.answer("📖 <b>Команды Mirus AI:</b>\n\n💬 Просто напиши вопрос — я отвечу\n🎨 <code>/img кот в космосе</code> — картинка\n🌐 <code>/site кофейня</code> — сайт (бесплатно 2, Premium безлимит)\n📊 <code>/ppt история Таджикистана</code> — презентация (бесплатно 1, Premium безлимит)\n👑 <code>/premium</code> — Premium\n🌍 <code>/lang</code> — язык", parse_mode="HTML")
 
 @dp.message(Command("lang"))
 async def cmd_lang(message: types.Message):
@@ -263,28 +259,7 @@ async def cmd_premium(message: types.Message):
         except: until_str = until
         await message.answer(f"👑 <b>У тебя уже Premium до {until_str}!</b>\nТы — легенда ❤️", reply_markup=main_keyboard(get_lang(user_id)))
         return
-    await message.answer(
-        "🚀 <b>MIRUS AI PREMIUM — ЛУЧШАЯ ВЕРСИЯ</b> 🚀\n\n"
-        "Забудь про обычный бот. Это твой личный ассистент.\n\n"
-        "━━━━━━━━━━━━━━━\n"
-        "👑 <b>ЧТО В PREMIUM:</b>\n\n"
-        "🧠 <b>Лучшая модель Mirus AI Pro</b>\n"
-        "└ Самая умная, самая точная\n\n"
-        "⚡ <b>Мгновенные ответы</b>\n"
-        "└ Без очереди, без ожидания\n\n"
-        "💬 <b>Сообщения — БЕЗЛИМИТ</b>\n"
-        "🎨 <b>Картинки — БЕЗЛИМИТ</b>\n"
-        "🌐 <b>Сайты — БЕЗЛИМИТ</b> (бесплатно всего 2)\n"
-        "📊 <b>Презентации — БЕЗЛИМИТ</b> (бесплатно всего 1)\n"
-        "🎤 <b>Голосовые ответы</b>\n"
-        "📝 <b>Длинные ответы</b>\n"
-        "━━━━━━━━━━━━━━━\n\n"
-        "🆚 <b>Бесплатно vs Premium:</b>\n"
-        "Бесплатно: 300 💬 / 10 🎨 / 2 🌐 / 1 📊\n"
-        "Premium: <b>♾️ ВСЁ БЕЗЛИМИТ</b>\n\n"
-        "🔥 <b>Уже 200+ человек перешли на Premium</b>\n"
-        "Твой ход 👇",
-        reply_markup=premium_keyboard(), parse_mode="HTML")
+    await message.answer("🚀 <b>MIRUS AI PREMIUM — ЛУЧШАЯ ВЕРСИЯ</b> 🚀\n\n👑 <b>ЧТО В PREMIUM:</b>\n\n🧠 <b>Лучшая модель Mirus AI Pro</b>\n⚡ <b>Мгновенные ответы</b>\n💬 <b>Сообщения — БЕЗЛИМИТ</b>\n🎨 <b>Картинки — БЕЗЛИМИТ</b>\n🌐 <b>Сайты — БЕЗЛИМИТ</b> (бесплатно всего 2)\n📊 <b>Презентации — БЕЗЛИМИТ</b> (бесплатно всего 1)\n🎤 <b>Голосовые ответы</b>\n📝 <b>Длинные ответы</b>\n\n🆚 <b>Бесплатно vs Premium:</b>\nБесплатно: 300 💬 / 10 🎨 / 2 🌐 / 1 📊\nPremium: <b>♾️ ВСЁ БЕЗЛИМИТ</b>", reply_markup=premium_keyboard(), parse_mode="HTML")
 
 @dp.callback_query(F.data == "premium_menu")
 async def cb_premium_menu(callback: CallbackQuery):
@@ -329,14 +304,7 @@ async def cb_lang_menu(callback: CallbackQuery):
 async def cb_buy(callback: CallbackQuery):
     days_map = {"buy_7": (7, 49, "7 дней"), "buy_30": (30, 299, "30 дней"), "buy_90": (90, 499, "90 дней")}
     days, stars, label = days_map[callback.data]
-    await callback.message.answer_invoice(
-        title=f"Mirus AI Premium — {label}",
-        description=f"Безлимит: сообщения, картинки, сайты, презентации. Лучшая модель, быстрые ответы!",
-        payload=f"premium_{days}",
-        provider_token="",
-        currency="XTR",
-        prices=[types.LabeledPrice(label=f"Premium {label}", amount=stars)],
-    )
+    await callback.message.answer_invoice(title=f"Mirus AI Premium — {label}", description=f"Безлимит: сообщения, картинки, сайты, презентации. Лучшая модель, быстрые ответы!", payload=f"premium_{days}", provider_token="", currency="XTR", prices=[types.LabeledPrice(label=f"Premium {label}", amount=stars)],)
     await callback.answer()
 
 @dp.pre_checkout_query()
@@ -348,10 +316,7 @@ async def success_pay(message: types.Message):
     payload = message.successful_payment.invoice_payload
     days = int(payload.split("_")[1])
     new_until = add_premium(message.from_user.id, days)
-    await message.answer(
-        f"🎉 <b>ДОБРО ПОЖАЛОВАТЬ В PREMIUM!</b> 👑\n\n"
-        f"Теперь у тебя:\n✅ Безлимит сообщений\n✅ Безлимит картинок\n✅ Безлимит сайтов\n✅ Безлимит презентаций\n\nPremium до: <b>{new_until.strftime('%d.%m.%Y')}</b>\n\nНапиши мне что-нибудь — проверим силу Premium 😎",
-        parse_mode="HTML")
+    await message.answer(f"🎉 <b>ДОБРО ПОЖАЛОВАТЬ В PREMIUM!</b> 👑\n\nТеперь у тебя:\n✅ Безлимит сообщений\n✅ Безлимит картинок\n✅ Безлимит сайтов\n✅ Безлимит презентаций\n\nPremium до: <b>{new_until.strftime('%d.%m.%Y')}</b>\n\nНапиши мне что-нибудь — проверим силу Premium 😎", parse_mode="HTML")
 
 # ============ САЙТ ============
 @dp.message(Command("site"))
@@ -449,7 +414,7 @@ async def cmd_img(message: types.Message):
 async def transcribe_voice(file_path):
     with open(file_path, "rb") as f:
         audio_data = base64.b64encode(f.read()).decode()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={GEMINI_KEY}"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
     payload = {"contents": [{"parts": [{"text": "Расшифруй это голосовое сообщение дословно, только текст."}, {"inline_data": {"mime_type": "audio/ogg", "data": audio_data}}]}]}
     try:
         async with aiohttp.ClientSession() as s:
@@ -480,8 +445,7 @@ async def voice_handler(message: types.Message):
     await message.answer(f"Ты сказал: <i>{html.escape(text)}</i>", parse_mode="HTML")
     ai_answer = await ask_gemini(text, lang, is_premium=is_premium(message.from_user.id))
     if not ai_answer:
-        ans, _ = find_answer(text, lang, extra_entries())
-        ai_answer = ans or "Не понял, повтори?"
+        ai_answer = "ИИ сейчас перегружен, попробуй ещё раз через 10 секунд 🙏"
     await message.answer(ai_answer)
     if is_premium(message.from_user.id):
         try:
@@ -505,10 +469,8 @@ async def chat(message: types.Message):
     await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
     ans = await ask_gemini(text, lang, is_premium=is_premium(message.from_user.id))
     if not ans:
-        ans2, _ = find_answer(text, lang, extra_entries())
-        ans = ans2 or "Не понял, попробуй ещё раз 🙏"
+        ans = "ИИ сейчас перегружен, попробуй ещё раз через 10 секунд 🙏"
     await message.answer(ans)
-    # Реклама каждые 20 сообщений
     if not is_premium(message.from_user.id):
         uid = message.from_user.id
         AD_COUNTER[uid] = AD_COUNTER.get(uid, 0) + 1
