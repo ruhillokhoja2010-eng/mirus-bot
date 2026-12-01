@@ -1,5 +1,4 @@
-aiogram==3.17.0
-pydantic==2.11.7
-google-generativeai==0.8.3
-python-dotenv==1.0.1
-gTTS==2.5.4
+aiogram
+google-generativeai
+python-dotenv
+gTTS
