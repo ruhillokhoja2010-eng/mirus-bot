@@ -2,3 +2,7 @@ aiogram
 google-generativeai
 python-dotenv
 gTTS
+python-pptx
+python-docx
+PyMuPDF
+Pillow
