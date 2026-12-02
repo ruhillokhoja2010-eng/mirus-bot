@@ -1,697 +1,499 @@
-import os, html, random, base64, asyncio, sqlite3, re, urllib.parse
+# ============================================================
+# MIRUS V3 - FINAL - ВСЁ В ОДНОМ
+# Создатель: Рухиллоходжа
+# Агент + Голос + Музыка + Радио + Расходы + Графики + Сайт
+# + Презентация + Картинка + Память + Дневник + Домашка
+# + Напоминания + Настройки + Уровни + Игры + Файлы
+# + Premium + ТРИО + /give + Моё Приложение Lovable
+# + ИИ: Gemini -> OpenAI -> Pollinations (запасной)
+# ============================================================
+import os, sqlite3, random, string, re, html, json, base64, asyncio, threading, urllib.parse
 from datetime import datetime, timedelta, date
-
-import aiohttp
+from flask import Flask
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.enums import ChatAction
+import aiohttp
 from gtts import gTTS
 from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
-from flask import Flask
-import threading
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_KEY = os.getenv("GEMINI_KEY")
+OPENAI_KEY = os.getenv("OPENAI_KEY")
+ADMIN_ID = 812345678  # <-- ВСТАВЬ СВОЙ ID из @userinfobot, Рухиллоходжа!
 DB_FILE = "mirus.db"
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-
+APP_URL = "https://everyday-money-minder.lovable.app/app.html"
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# ============ WEB (keep-alive для хостинга) ============
-app = Flask(__name__)
-
-@app.route("/")
-def home():
-    return "Bot is alive!"
-
-def run_web():
-    port = int(os.environ.get("PORT", 10000))
-    app.run(host="0.0.0.0", port=port)
-
-# ============ БАЗА ============
 def get_db():
-    conn = sqlite3.connect(DB_FILE)
-    conn.row_factory = sqlite3.Row
-    return conn
-
+    c = sqlite3.connect(DB_FILE); c.row_factory = sqlite3.Row; return c
 def init_db():
-    conn = get_db()
-    conn.execute("""CREATE TABLE IF NOT EXISTS users (
-        user_id INTEGER PRIMARY KEY, lang TEXT DEFAULT 'ru', premium_until TEXT,
-        msg_date TEXT, msg_count INTEGER DEFAULT 0, img_date TEXT, img_count INTEGER DEFAULT 0)""")
-    conn.execute("CREATE TABLE IF NOT EXISTS site_usage (user_id INTEGER, date TEXT, count INTEGER, PRIMARY KEY (user_id, date))")
-    conn.execute("CREATE TABLE IF NOT EXISTS ppt_usage (user_id INTEGER, date TEXT, count INTEGER, PRIMARY KEY (user_id, date))")
-    conn.commit()
-    conn.close()
+    c = get_db()
+    c.execute("CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, lang TEXT DEFAULT 'ru', premium_until TEXT, msg_date TEXT, msg_count INTEGER DEFAULT 0, img_date TEXT, img_count INTEGER DEFAULT 0, trial_used INTEGER DEFAULT 0, style TEXT DEFAULT 'друг', voice_mode INTEGER DEFAULT 0, xp INTEGER DEFAULT 0, level INTEGER DEFAULT 1)")
+    c.execute("CREATE TABLE IF NOT EXISTS expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount REAL, category TEXT, text TEXT, date TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS site_usage (user_id INTEGER, date TEXT, count INTEGER, PRIMARY KEY (user_id, date))")
+    c.execute("CREATE TABLE IF NOT EXISTS ppt_usage (user_id INTEGER, date TEXT, count INTEGER, PRIMARY KEY (user_id, date))")
+    c.execute("CREATE TABLE IF NOT EXISTS music_usage (user_id INTEGER, date TEXT, count INTEGER, PRIMARY KEY (user_id, date))")
+    c.execute("CREATE TABLE IF NOT EXISTS memory (user_id INTEGER, key TEXT, value TEXT, PRIMARY KEY (user_id, key))")
+    c.execute("CREATE TABLE IF NOT EXISTS diary (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, type TEXT, text TEXT, date TEXT, done INTEGER DEFAULT 0)")
+    c.execute("CREATE TABLE IF NOT EXISTS reminders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, text TEXT, time TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS my_files (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, type TEXT, title TEXT, date TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS trio_codes (code TEXT PRIMARY KEY, owner_id INTEGER, used INTEGER DEFAULT 0, expires TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS games (user_id INTEGER PRIMARY KEY, quiz_score INTEGER DEFAULT 0, guess_number INTEGER DEFAULT 0)")
+    c.commit(); c.close()
+init_db()
 
-def get_lang(user_id, tg_lang=None):
-    conn = get_db()
-    row = conn.execute("SELECT lang FROM users WHERE user_id=?", (user_id,)).fetchone()
-    conn.close()
-    if row and row["lang"]:
-        return row["lang"]
-    if tg_lang:
-        if tg_lang.startswith("tg"): return "tj"
-        if tg_lang.startswith("uz"): return "uz"
-        if tg_lang.startswith("en"): return "en"
-    return "ru"
-
-def set_lang(user_id, lang):
-    conn = get_db()
-    conn.execute("INSERT INTO users (user_id, lang) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET lang=excluded.lang", (user_id, lang))
-    conn.commit()
-    conn.close()
-
-def is_premium(user_id):
-    conn = get_db()
-    row = conn.execute("SELECT premium_until FROM users WHERE user_id=?", (user_id,)).fetchone()
-    conn.close()
-    if not row or not row["premium_until"]:
-        return False
-    try:
-        return datetime.fromisoformat(row["premium_until"]) > datetime.now()
-    except ValueError:
-        return False
-
-def get_premium_until(user_id):
-    conn = get_db()
-    row = conn.execute("SELECT premium_until FROM users WHERE user_id=?", (user_id,)).fetchone()
-    conn.close()
-    return row["premium_until"] if row else None
-
-def add_premium(user_id, days):
-    conn = get_db()
-    row = conn.execute("SELECT premium_until FROM users WHERE user_id=?", (user_id,)).fetchone()
-    base = datetime.now()
-    if row and row["premium_until"]:
+def get_lang(uid):
+    c=get_db(); r=c.execute("SELECT lang FROM users WHERE user_id=?", (uid,)).fetchone(); c.close()
+    return r["lang"] if r and r["lang"] else "ru"
+def get_user_row(uid):
+    c=get_db(); r=c.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone(); c.close(); return r
+def is_premium(uid):
+    c=get_db(); r=c.execute("SELECT premium_until FROM users WHERE user_id=?", (uid,)).fetchone(); c.close()
+    if not r or not r["premium_until"]: return False
+    try: return datetime.fromisoformat(r["premium_until"]) > datetime.now()
+    except: return False
+def add_premium(uid, days):
+    c=get_db(); r=c.execute("SELECT premium_until FROM users WHERE user_id=?", (uid,)).fetchone(); base=datetime.now()
+    if r and r["premium_until"]:
         try:
-            old = datetime.fromisoformat(row["premium_until"])
-            if old > base:
-                base = old
-        except ValueError:
-            pass
-    new = base + timedelta(days=days)
-    conn.execute("INSERT INTO users (user_id, premium_until) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET premium_until=excluded.premium_until",
-                 (user_id, new.isoformat()))
-    conn.commit()
-    conn.close()
-    return new
+            old=datetime.fromisoformat(r["premium_until"])
+            if old>base: base=old
+        except: pass
+    new=base+timedelta(days=days)
+    c.execute("INSERT INTO users (user_id, premium_until) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET premium_until=excluded.premium_until", (uid, new.isoformat())); c.commit(); c.close(); return new
+def save_memory(uid, key, value):
+    c=get_db(); c.execute("INSERT OR REPLACE INTO memory VALUES (?,?,?)", (uid, key, value)); c.commit(); c.close()
+def get_memory(uid):
+    c=get_db(); rows=c.execute("SELECT key, value FROM memory WHERE user_id=?", (uid,)).fetchall(); c.close()
+    return {r["key"]: r["value"] for r in rows}
+def add_diary(uid, type_, text):
+    c=get_db(); c.execute("INSERT INTO diary (user_id, type, text, date) VALUES (?,?,?,?)", (uid, type_, text, str(date.today()))); c.commit(); c.close()
+def add_xp(uid, amount=10):
+    c=get_db(); c.execute("INSERT INTO users (user_id, xp) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET xp=xp+?", (uid, amount, amount)); c.commit()
+    r=c.execute("SELECT xp, level FROM users WHERE user_id=?", (uid,)).fetchone()
+    new_level = r["xp"]//200 + 1
+    if new_level > r["level"]:
+        c.execute("UPDATE users SET level=? WHERE user_id=?", (new_level, uid)); c.commit(); c.close(); return new_level
+    c.close(); return None
+def add_file(uid, type_, title):
+    c=get_db(); c.execute("INSERT INTO my_files (user_id, type, title, date) VALUES (?,?,?,?)", (uid, type_, title, str(date.today()))); c.commit(); c.close()
 
-def check_msg_limit(user_id):
-    if is_premium(user_id):
-        return True
-    today = str(date.today())
-    conn = get_db()
-    row = conn.execute("SELECT msg_date, msg_count FROM users WHERE user_id=?", (user_id,)).fetchone()
-    if not row or row["msg_date"] != today:
-        conn.execute("INSERT INTO users (user_id, msg_date, msg_count) VALUES (?,?,1) ON CONFLICT(user_id) DO UPDATE SET msg_date=excluded.msg_date, msg_count=1",
-                     (user_id, today))
-        conn.commit(); conn.close()
-        return True
-    if row["msg_count"] >= 300:
-        conn.close()
-        return False
-    conn.execute("UPDATE users SET msg_count=msg_count+1 WHERE user_id=?", (user_id,))
-    conn.commit(); conn.close()
-    return True
-
-def check_img_limit(user_id):
-    if is_premium(user_id):
-        return True
-    today = str(date.today())
-    conn = get_db()
-    row = conn.execute("SELECT img_date, img_count FROM users WHERE user_id=?", (user_id,)).fetchone()
-    if not row or row["img_date"] != today:
-        conn.execute("INSERT INTO users (user_id, img_date, img_count) VALUES (?,?,1) ON CONFLICT(user_id) DO UPDATE SET img_date=excluded.img_date, img_count=1",
-                     (user_id, today))
-        conn.commit(); conn.close()
-        return True
-    if row["img_count"] >= 10:
-        conn.close()
-        return False
-    conn.execute("UPDATE users SET img_count=img_count+1 WHERE user_id=?", (user_id,))
-    conn.commit(); conn.close()
-    return True
-
-def check_site_limit(user_id):
-    if is_premium(user_id):
-        return True
-    today = str(date.today())
-    conn = get_db()
-    row = conn.execute("SELECT count FROM site_usage WHERE user_id=? AND date=?", (user_id, today)).fetchone()
-    cur = row[0] if row else 0
-    if cur >= 2:
-        conn.close()
-        return False
-    conn.execute("INSERT OR REPLACE INTO site_usage VALUES (?,?,?)", (user_id, today, cur + 1))
-    conn.commit(); conn.close()
-    return True
-
-def get_site_left(user_id):
-    if is_premium(user_id):
-        return "♾️"
-    today = str(date.today())
-    conn = get_db()
-    row = conn.execute("SELECT count FROM site_usage WHERE user_id=? AND date=?", (user_id, today)).fetchone()
-    conn.close()
-    return max(0, 2 - (row[0] if row else 0))
-
-def check_ppt_limit(user_id):
-    if is_premium(user_id):
-        return True
-    today = str(date.today())
-    conn = get_db()
-    row = conn.execute("SELECT count FROM ppt_usage WHERE user_id=? AND date=?", (user_id, today)).fetchone()
-    cur = row[0] if row else 0
-    if cur >= 1:
-        conn.close()
-        return False
-    conn.execute("INSERT OR REPLACE INTO ppt_usage VALUES (?,?,?)", (user_id, today, cur + 1))
-    conn.commit(); conn.close()
-    return True
-
-def get_ppt_left(user_id):
-    if is_premium(user_id):
-        return "♾️"
-    today = str(date.today())
-    conn = get_db()
-    row = conn.execute("SELECT count FROM ppt_usage WHERE user_id=? AND date=?", (user_id, today)).fetchone()
-    conn.close()
-    return max(0, 1 - (row[0] if row else 0))
-
-def arg_of(message, cmd):
-    return (message.text or "")[len(cmd):].strip()
-
-# ============ ИИ ============
-LANG_INSTRUCTIONS = {
-    "ru": "Отвечай на русском.",
-    "tj": "Отвечай на таджикском.",
-    "en": "Answer in English.",
-    "uz": "O'zbek tilida javob ber.",
-}
-
-SYSTEM_BASE = (
-    "Ты Mirus AI — умный, дружелюбный ИИ-ассистент. "
-    "Никогда не называй модель, компанию-разработчика, провайдера или сервис, через который работаешь "
-    "(в том числе Gemini, Google, OpenAI, ChatGPT, Pollinations). "
-    "Если спросят, на чём ты работаешь или кто тебя создал, ответь, что ты ассистент Mirus AI "
-    "и подробности технологии не раскрываются. "
-    "Если спросят прямо, являешься ли ты ИИ, честно подтверди, что да. "
-)
-
-# Узкий фильтр: только названия провайдеров, без слов вроде «API», чтобы не портить технические ответы
-BRAND_RE = re.compile(r"\b(gemini|openai|chatgpt|pollinations)\b", re.IGNORECASE)
-
-def sanitize(text):
-    if not text:
-        return text
-    return BRAND_RE.sub("Mirus AI", text)
-
-async def ask_gemini(prompt, lang="ru", is_premium=False):
-    system = SYSTEM_BASE + LANG_INSTRUCTIONS.get(lang, LANG_INSTRUCTIONS["ru"])
-    full_prompt = system + "\n\n" + prompt
-
-    # 1. Gemini (ключ в заголовке, не в URL)
-    if GEMINI_KEY:
-        payload = {
-            "contents": [{"parts": [{"text": full_prompt}]}],
-            "generationConfig": {
-                "maxOutputTokens": 3000 if is_premium else 1200,
-                "temperature": 0.8,
-            },
-        }
-        headers = {"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"}
-        try:
-            async with aiohttp.ClientSession() as s:
-                async with s.post(GEMINI_URL, json=payload, headers=headers,
-                                  timeout=aiohttp.ClientTimeout(total=60)) as r:
-                    data = await r.json()
-                    if "candidates" in data:
-                        text = data["candidates"][0]["content"]["parts"][0]["text"]
-                        return sanitize(text)
-                    print("Gemini error:", data)
-        except Exception as e:
-            print("Gemini exception:", e)
-
-    # 2. Запасной вариант без ключа (без указания модели)
-    try:
-        url = f"https://text.pollinations.ai/{urllib.parse.quote(full_prompt)}"
-        async with aiohttp.ClientSession() as s:
-            async with s.get(url, timeout=aiohttp.ClientTimeout(total=60)) as r:
-                txt = await r.text()
-                if txt and len(txt) > 5:
-                    return sanitize(txt)
-    except Exception as e:
-        print("Fallback error:", e)
-
-    return None
-
-async def gen_image(prompt):
-    seed = random.randint(1, 999999)
-    url = (f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt)}"
-           f"?width=1024&height=1024&seed={seed}&nologo=true")
-    try:
-        async with aiohttp.ClientSession() as s:
-            async with s.get(url, timeout=aiohttp.ClientTimeout(total=60)) as r:
-                if r.status == 200:
-                    data = await r.read()
-                    path = f"img_{seed}.jpg"
-                    await asyncio.to_thread(lambda: open(path, "wb").write(data))
-                    return path
-    except Exception as e:
-        print("Image error:", e)
-    return None
-
-# ============ КЛАВИАТУРЫ ============
-def main_keyboard(lang="ru"):
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🌐 Сайт", callback_data="go_site"),
-         InlineKeyboardButton(text="📊 Презентация", callback_data="go_ppt")],
-        [InlineKeyboardButton(text="🎨 Картинка", callback_data="go_img"),
-         InlineKeyboardButton(text="🎤 Голосовой", callback_data="go_voice")],
-        [InlineKeyboardButton(text="👑 Premium — БЕЗЛИМИТ", callback_data="premium_menu")],
-        [InlineKeyboardButton(text="🌍 Язык / Language", callback_data="lang_menu")],
-    ])
+def check_msg_limit(uid):
+    if is_premium(uid): return True
+    today=str(date.today()); c=get_db(); r=c.execute("SELECT msg_date, msg_count FROM users WHERE user_id=?", (uid,)).fetchone()
+    if not r or r["msg_date"]!=today:
+        c.execute("INSERT INTO users (user_id, msg_date, msg_count) VALUES (?,?,1) ON CONFLICT(user_id) DO UPDATE SET msg_date=excluded.msg_date, msg_count=1", (uid, today)); c.commit(); c.close(); return True
+    if r["msg_count"]>=300: c.close(); return False
+    c.execute("UPDATE users SET msg_count=msg_count+1 WHERE user_id=?", (uid,)); c.commit(); c.close(); return True
+def check_img_limit(uid):
+    if is_premium(uid): return True
+    today=str(date.today()); c=get_db(); r=c.execute("SELECT img_date, img_count FROM users WHERE user_id=?", (uid,)).fetchone()
+    if not r or r["img_date"]!=today:
+        c.execute("INSERT INTO users (user_id, img_date, img_count) VALUES (?,?,1) ON CONFLICT(user_id) DO UPDATE SET img_date=excluded.img_date, img_count=1", (uid, today)); c.commit(); c.close(); return True
+    if r["img_count"]>=10: c.close(); return False
+    c.execute("UPDATE users SET img_count=img_count+1 WHERE user_id=?", (uid,)); c.commit(); c.close(); return True
+def check_site_limit(uid):
+    if is_premium(uid): return True
+    today=str(date.today()); c=get_db(); r=c.execute("SELECT count FROM site_usage WHERE user_id=? AND date=?", (uid, today)).fetchone(); cur=r[0] if r else 0
+    if cur>=2: c.close(); return False
+    c.execute("INSERT OR REPLACE INTO site_usage VALUES (?,?,?)", (uid, today, cur+1)); c.commit(); c.close(); return True
+def check_ppt_limit(uid):
+    if is_premium(uid): return True
+    today=str(date.today()); c=get_db(); r=c.execute("SELECT count FROM ppt_usage WHERE user_id=? AND date=?", (uid, today)).fetchone(); cur=r[0] if r else 0
+    if cur>=1: c.close(); return False
+    c.execute("INSERT OR REPLACE INTO ppt_usage VALUES (?,?,?)", (uid, today, cur+1)); c.commit(); c.close(); return True
+def check_music_limit(uid):
+    if is_premium(uid): return True
+    today=str(date.today()); c=get_db(); r=c.execute("SELECT count FROM music_usage WHERE user_id=? AND date=?", (uid, today)).fetchone(); cur=r[0] if r else 0
+    if cur>=5: c.close(); return False
+    c.execute("INSERT OR REPLACE INTO music_usage VALUES (?,?,?)", (uid, today, cur+1)); c.commit(); c.close(); return True
 
 def premium_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⚡ 7 дней — 49 ⭐  Попробовать", callback_data="buy_7")],
-        [InlineKeyboardButton(text="🔥 30 дней — 299 ⭐  ВЫГОДНО", callback_data="buy_30")],
-        [InlineKeyboardButton(text="💎 90 дней — 499 ⭐  МАКСИМУМ", callback_data="buy_90")],
-        [InlineKeyboardButton(text="🌐 Сделай мне сайт!", callback_data="want_site")],
+        [InlineKeyboardButton(text="⚡ 7 дней — 49 ⭐", callback_data="buy_7")],
+        [InlineKeyboardButton(text="🔥 30 дней — 299 ⭐", callback_data="buy_30")],
+        [InlineKeyboardButton(text="💎 90 дней — 499 ⭐", callback_data="buy_90")],
+        [InlineKeyboardButton(text="👥 ТРИО на троих — 599 ⭐", callback_data="buy_trio")],
+        [InlineKeyboardButton(text="🎁 1 день БЕСПЛАТНО", callback_data="trial")],
     ])
-
-def lang_keyboard():
+def main_menu():
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🇷🇺 Русский", callback_data="lang_ru"),
-         InlineKeyboardButton(text="🇹🇯 Тоҷикӣ", callback_data="lang_tj")],
-        [InlineKeyboardButton(text="🇬🇧 English", callback_data="lang_en"),
-         InlineKeyboardButton(text="🇺🇿 O'zbek", callback_data="lang_uz")],
+        [InlineKeyboardButton(text="💰 Открыть Моё Приложение 📱", web_app=types.WebAppInfo(url=APP_URL))],
+        [InlineKeyboardButton(text="💰 Расходы", callback_data="menu_money"), InlineKeyboardButton(text="🎵 Музыка", callback_data="menu_music")],
+        [InlineKeyboardButton(text="🌐 Сайт", callback_data="menu_site"), InlineKeyboardButton(text="📊 Презентация", callback_data="menu_ppt")],
+        [InlineKeyboardButton(text="🎨 Картинка", callback_data="menu_img"), InlineKeyboardButton(text="📻 Радио", callback_data="menu_radio")],
+        [InlineKeyboardButton(text="📚 Домашка", callback_data="menu_hw"), InlineKeyboardButton(text="🗂️ Мои файлы", callback_data="menu_files")],
+        [InlineKeyboardButton(text="⚙️ Настройки", callback_data="menu_settings"), InlineKeyboardButton(text="👑 Premium", callback_data="menu_premium")],
+        [InlineKeyboardButton(text="🎮 Игра", callback_data="menu_game"), InlineKeyboardButton(text="🏆 Мой уровень", callback_data="menu_level")],
     ])
 
-# ============ КОМАНДЫ ============
+async def ask_gemini(prompt, lang="ru", is_prem=False, style="друг"):
+    lang_map = {"ru": "Отвечай на русском.", "tj": "Отвечай на таджикском.", "en": "Answer in English.", "uz": "O'zbek tilida javob ber."}
+    style_map = {"друг": "Говори как лучший друг, весело, коротко, с эмодзи.", "учитель": "Говори как умный учитель, подробно.", "коротко": "Отвечай очень коротко, 1-2 предложения."}
+    system = f"Ты Mirus AI - личный агент. {lang_map.get(lang,'Отвечай на русском.')} {style_map.get(style,'Говори как друг.')}"
+    # 1. GEMINI - главный
+    if GEMINI_KEY:
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+            payload = {"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}], "generationConfig": {"maxOutputTokens": 3000 if is_prem else 1200, "temperature": 0.8}}
+            async with aiohttp.ClientSession() as s:
+                async with s.post(url, json=payload, timeout=30) as r:
+                    data = await r.json()
+                    if "candidates" in data:
+                        print("✅ Ответ от Gemini")
+                        return data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e:
+            print("❌ Gemini упал:", e)
+    # 2. OPENAI - запасной, если Gemini не работает
+    if OPENAI_KEY:
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post("https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {OPENAI_KEY}", "Content-Type": "application/json"},
+                    json={"model": "gpt-4o-mini", "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}], "max_tokens": 3000 if is_prem else 1200, "temperature": 0.8},
+                    timeout=30) as r:
+                    data = await r.json()
+                    if "choices" in data:
+                        print("✅ Ответ от OpenAI")
+                        return data["choices"][0]["message"]["content"]
+        except Exception as e:
+            print("❌ OpenAI упал:", e)
+    # 3. POLLINATIONS - бесплатный, самый последний запасной
+    try:
+        url2 = f"https://text.pollinations.ai/{urllib.parse.quote(system + chr(10)+chr(10) + prompt)}?model=openai"
+        async with aiohttp.ClientSession() as s:
+            async with s.get(url2, timeout=30) as r:
+                txt = await r.text()
+                if txt and len(txt) > 5:
+                    print("✅ Ответ от Pollinations")
+                    return txt
+    except Exception as e:
+        print("❌ Pollinations упал:", e)
+    return None
+
+async def gen_image(prompt):
+    url = f"https://image.pollinations.ai/prompt/{urllib.parse.quote(prompt)}?width=1024&height=1024&seed={random.randint(1,999999)}&nologo=true"
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(url, timeout=60) as r:
+                if r.status==200:
+                    data=await r.read(); path=f"img_{random.randint(1,999999)}.jpg"; open(path,"wb").write(data); return path
+    except: pass
+    return None
+
+async def search_music(query):
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&media=music&limit=5") as r:
+                d=await r.json(); return d.get("results", [])
+    except: return []
+
+async def speak(text, lang='ru'):
+    try:
+        tts = gTTS(text=text[:800], lang=lang if lang in ['ru','en'] else 'ru')
+        fp = f"voice_{random.randint(1,999999)}.mp3"; tts.save(fp); return fp
+    except: return None
+
+async def make_chart(uid):
+    try:
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        c=get_db(); rows=c.execute("SELECT date, SUM(amount) as s FROM expenses WHERE user_id=? GROUP BY date ORDER BY date DESC LIMIT 7", (uid,)).fetchall(); c.close()
+        if not rows: return None
+        dates=[r["date"][5:] for r in rows][::-1]; vals=[r["s"] for r in rows][::-1]
+        plt.figure(figsize=(8,4)); plt.bar(dates, vals, color='#FFD700'); plt.title('Твои расходы за неделю'); plt.ylabel('Сомони')
+        fp=f"chart_{uid}.png"; plt.savefig(fp); plt.close(); return fp
+    except: return None
+
+app = Flask(__name__)
+@app.route('/')
+def home():
+    c=get_db(); rows=c.execute("SELECT * FROM expenses ORDER BY id DESC LIMIT 50").fetchall(); c.close()
+    total=sum(r["amount"] for r in rows)
+    html_rows="".join([f"<tr><td>{r['date']}</td><td>{html.escape(r['text'] or '')}</td><td>{r['amount']} сом</td><td>{html.escape(r['category'] or '')}</td></tr>" for r in rows])
+    return f"<html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>body{{font-family:sans-serif;padding:20px;background:#111;color:white}}table{{width:100%;border-collapse:collapse}}td,th{{border:1px solid #333;padding:10px}}h1{{color:#FFD700}}</style></head><body><h1>💰 Mirus - Мои расходы</h1><h2>Всего: {total} сомони</h2><p><a href='{APP_URL}' style='color:#FFD700'>📱 Открыть Моё Приложение - Everyday Money Minder</a></p><table><tr><th>Дата</th><th>Что</th><th>Сумма</th><th>Категория</th></tr>{html_rows}</table></body></html>"
+def run_web():
+    port=int(os.environ.get("PORT",10000)); app.run(host="0.0.0.0", port=port)
+threading.Thread(target=run_web, daemon=True).start()
+
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
-    lang = get_lang(message.from_user.id, message.from_user.language_code)
-    await message.answer(
-        "👋 <b>Привет! Я Mirus AI</b> ✨\n\nЯ умею:\n💬 Отвечать на вопросы\n🎨 Рисовать картинки\n"
-        "🌐 Делать САЙТЫ\n📊 Делать ПРЕЗЕНТАЦИИ\n🎤 Понимать голосовые\n\nПросто напиши мне что-нибудь!\n\n"
-        "🎁 <b>Твой подарок:</b> 300 сообщений + 10 картинок + 2 сайта + 1 презентация бесплатно!\n\n"
-        "👑 Хочешь БЕЗЛИМИТ? Жми ниже 👇",
-        reply_markup=main_keyboard(lang), parse_mode="HTML")
-    await message.answer(
-        "👑 <b>Premium — от 49 ⭐, дешевле шоколадки!</b>\nБезлимит всё: сообщения, картинки, сайты, презентации.",
-        reply_markup=premium_keyboard(), parse_mode="HTML")
-
-@dp.message(Command("help"))
-async def cmd_help(message: types.Message):
-    await message.answer(
-        "📖 <b>Команды Mirus AI:</b>\n\n💬 Просто напиши вопрос — я отвечу\n"
-        "🎨 <code>/img кот в космосе</code> — картинка\n"
-        "🌐 <code>/site кофейня</code> — сайт (бесплатно 2, Premium безлимит)\n"
-        "📊 <code>/ppt история Таджикистана</code> — презентация (бесплатно 1, Premium безлимит)\n"
-        "👑 <code>/premium</code> — Premium\n🌍 <code>/lang</code> — язык",
-        parse_mode="HTML")
-
-@dp.message(Command("lang"))
-async def cmd_lang(message: types.Message):
-    await message.answer("🌍 Выбери язык / Забонро интихоб кун:", reply_markup=lang_keyboard())
+    mem = get_memory(message.from_user.id); name = mem.get("name", "")
+    txt = f"Привет, {name}! 👑 Я помню тебя!" if name else "👋 Привет! Я Mirus — твой личный агент ✨\n\nПросто пиши как человеку, без команд!"
+    await message.answer(txt + "\n\n💰 «Я потратил 24 сомони на школу»\n🎨 «Нарисуй кота»\n🌐 «Сделай сайт»\n📊 «Создай презентацию»\n🎵 «Найди музыку»\n📻 «Включи радио»\n🎮 «Давай играть»\n\nИли отправь голосовое!", reply_markup=main_menu())
 
 @dp.message(Command("premium"))
 async def cmd_premium(message: types.Message):
-    user_id = message.from_user.id
-    if is_premium(user_id):
-        until = get_premium_until(user_id)
-        try:
-            until_str = datetime.fromisoformat(until).strftime("%d.%m.%Y")
-        except (ValueError, TypeError):
-            until_str = until
-        await message.answer(f"👑 <b>У тебя уже Premium до {until_str}!</b>\nТы — легенда ❤️",
-                             reply_markup=main_keyboard(get_lang(user_id)), parse_mode="HTML")
-        return
-    await message.answer(
-        "🚀 <b>MIRUS AI PREMIUM — ЛУЧШАЯ ВЕРСИЯ</b> 🚀\n\n👑 <b>ЧТО В PREMIUM:</b>\n\n"
-        "🧠 <b>Лучшая модель Mirus AI Pro</b>\n⚡ <b>Мгновенные ответы</b>\n💬 <b>Сообщения — БЕЗЛИМИТ</b>\n"
-        "🎨 <b>Картинки — БЕЗЛИМИТ</b>\n🌐 <b>Сайты — БЕЗЛИМИТ</b> (бесплатно всего 2)\n"
-        "📊 <b>Презентации — БЕЗЛИМИТ</b> (бесплатно всего 1)\n🎤 <b>Голосовые ответы</b>\n📝 <b>Длинные ответы</b>\n\n"
-        "🆚 <b>Бесплатно vs Premium:</b>\nБесплатно: 300 💬 / 10 🎨 / 2 🌐 / 1 📊\nPremium: <b>♾️ ВСЁ БЕЗЛИМИТ</b>",
-        reply_markup=premium_keyboard(), parse_mode="HTML")
+    await message.answer("👑 Mirus Premium — безлимит всего!", reply_markup=premium_keyboard())
+@dp.message(Command("menu"))
+async def cmd_menu(message: types.Message):
+    await message.answer("Выбери, что нужно 👇", reply_markup=main_menu())
+@dp.message(Command("app"))
+async def cmd_app(message: types.Message):
+    await message.answer("💰 Твоё приложение Everyday Money Minder 👇\n\nНажми кнопку, чтобы открыть:", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Открыть Приложение", web_app=types.WebAppInfo(url=APP_URL))],[InlineKeyboardButton(text="🔗 Открыть в браузере", url=APP_URL)]]))
+@dp.message(Command("give"))
+async def cmd_give(message: types.Message):
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("⛔ Только для админа"); return
+    try:
+        parts = message.text.split(); target_id = int(parts[1]); days = int(parts[2])
+        new = add_premium(target_id, days)
+        await message.answer(f"✅ {target_id} получил Premium на {days} дней до {new.strftime('%d.%m.%Y')}")
+        await bot.send_message(target_id, f"🎉 Тебе выдали Premium на {days} дней! ♾️")
+    except: await message.answer("Так: /give 123456789 30")
+@dp.message(Command("trio"))
+async def cmd_trio(message: types.Message):
+    await message.answer("👥 ТРИО — 599⭐️ на 30 дней! Платишь ты, Premium у троих!", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="👑 Купить ТРИО - 599⭐️", callback_data="buy_trio")]]))
+@dp.message(Command("join"))
+async def cmd_join(message: types.Message):
+    try:
+        code = message.text.split()[1].upper()
+        conn = get_db(); row = conn.execute("SELECT owner_id, used FROM trio_codes WHERE code=?", (code,)).fetchone()
+        if not row: await message.answer("❌ Такого кода нет!"); return
+        if row["used"] >= 2: await message.answer("❌ Мест нет!"); return
+        if message.from_user.id == row["owner_id"]: await message.answer("Ты и так владелец 😄"); return
+        add_premium(message.from_user.id, 30); conn.execute("UPDATE trio_codes SET used = used + 1 WHERE code=?", (code,)); conn.commit(); conn.close()
+        await message.answer("🎉 Добро пожаловать в ТРИО! Premium на 30 дней! 👑")
+    except: await message.answer("Так: /join TRIO-1234")
 
-@dp.callback_query(F.data == "premium_menu")
-async def cb_premium_menu(callback: CallbackQuery):
-    await callback.message.answer(
-        "👑 <b>Mirus AI Premium — Твой безлимит</b>\n\n💬 Сообщения — БЕЗЛИМИТ\n🎨 Картинки — БЕЗЛИМИТ\n"
-        "🌐 Сайты — БЕЗЛИМИТ\n📊 Презентации — БЕЗЛИМИТ\n🧠 Лучшая модель\n⚡ Быстрые ответы\n\n"
-        "🔥 От 49 ⭐ — дешевле шоколадки!",
-        reply_markup=premium_keyboard(), parse_mode="HTML")
+@dp.callback_query(F.data.startswith("menu_"))
+async def menu_cb(callback: CallbackQuery):
+    m = {"menu_money":"Напиши: «Я потратил 24 сомони на школу» — я запишу 💰\nИли «Покажи график» — я нарисую график 📊","menu_music":"Напиши: «Найди музыку Моргенштерн» 🎵","menu_site":"Напиши: «Сделай сайт для кофейни» 🌐","menu_ppt":"Напиши: «Создай презентацию про Землю» 📊","menu_img":"Напиши: «Нарисуй кота в космосе» 🎨","menu_radio":"Напиши: «Включи радио весёлое / грустное / для учёбы» 📻","menu_hw":"Напиши: «Запиши домашку - математика стр 45» или «Покажи домашку» 📚","menu_files":"Напиши: «Мои файлы» — покажу все твои сайты и презентации 🗂️","menu_settings":"Напиши: «Говори коротко» / «Говори как учитель» / «Говори на таджикском» / «Включи голос» ⚙️","menu_premium":"Premium — безлимит всего!","menu_game":"Напиши: «Давай играть» или «Викторина» 🎮","menu_level":"Напиши: «Мой уровень» 🏆"}
+    if callback.data=="menu_premium":
+        await callback.message.answer("👑 Premium:", reply_markup=premium_keyboard())
+    else:
+        await callback.message.answer(m.get(callback.data, "Выбери 👇"), reply_markup=main_menu())
     await callback.answer()
 
-@dp.callback_query(F.data.startswith("lang_"))
-async def cb_lang(callback: CallbackQuery):
-    lang = callback.data.replace("lang_", "")
-    set_lang(callback.from_user.id, lang)
-    names = {"ru": "Русский 🇷🇺", "tj": "Тоҷикӣ 🇹🇯", "en": "English 🇬🇧", "uz": "O'zbek 🇺🇿"}
-    await callback.message.answer(f"✅ Язык: {names.get(lang, lang)}")
-    await callback.answer()
-
-@dp.callback_query(F.data == "go_site")
-async def cb_go_site(callback: CallbackQuery):
-    await callback.message.answer("🌐 Напиши: <code>/site кофейня в Худжанде</code>", parse_mode="HTML")
-    await callback.answer()
-
-@dp.callback_query(F.data == "go_ppt")
-async def cb_go_ppt(callback: CallbackQuery):
-    await callback.message.answer("📊 Напиши: <code>/ppt история Таджикистана</code>", parse_mode="HTML")
-    await callback.answer()
-
-@dp.callback_query(F.data == "go_img")
-async def cb_go_img(callback: CallbackQuery):
-    await callback.message.answer("🎨 Напиши: <code>/img кот в космосе</code>", parse_mode="HTML")
-    await callback.answer()
-
-@dp.callback_query(F.data == "go_voice")
-async def cb_go_voice(callback: CallbackQuery):
-    await callback.message.answer("🎤 Просто отправь голосовое — я пойму и отвечу!")
-    await callback.answer()
-
-@dp.callback_query(F.data == "want_site")
-async def cb_want_site(callback: CallbackQuery):
-    await callback.message.answer(
-        "🌐 <b>Хочешь сайт? Легко!</b>\n\nНапиши:\n<i>«/site сделай сайт для кафе»</i>\n\n"
-        "А в Premium я сделаю его <b>в 3 раза подробнее!</b>",
-        reply_markup=premium_keyboard(), parse_mode="HTML")
-    await callback.answer()
-
-@dp.callback_query(F.data == "lang_menu")
-async def cb_lang_menu(callback: CallbackQuery):
-    await callback.message.answer("🌍 Выбери язык:", reply_markup=lang_keyboard())
-    await callback.answer()
-
-# ============ ПОКУПКА ============
+@dp.callback_query(F.data == "trial")
+async def trial(callback: CallbackQuery):
+    uid = callback.from_user.id; c=get_db(); row=c.execute("SELECT trial_used FROM users WHERE user_id=?", (uid,)).fetchone(); c.close()
+    if row and row["trial_used"]==1: await callback.answer("Уже использовал!", show_alert=True); return
+    c=get_db(); c.execute("UPDATE users SET trial_used=1 WHERE user_id=?", (uid,)); c.commit(); c.close(); add_premium(uid, 1)
+    await callback.message.answer("🎁 1 день Premium БЕСПЛАТНО!")
 @dp.callback_query(F.data.startswith("buy_"))
 async def cb_buy(callback: CallbackQuery):
-    days_map = {"buy_7": (7, 49, "7 дней"), "buy_30": (30, 299, "30 дней"), "buy_90": (90, 499, "90 дней")}
-    days, stars, label = days_map[callback.data]
-    await callback.message.answer_invoice(
-        title=f"Mirus AI Premium — {label}",
-        description="Безлимит: сообщения, картинки, сайты, презентации. Лучшая модель, быстрые ответы!",
-        payload=f"premium_{days}",
-        provider_token="",
-        currency="XTR",
-        prices=[types.LabeledPrice(label=f"Premium {label}", amount=stars)],
-    )
-    await callback.answer()
-
+    if callback.data == "buy_trio":
+        await bot.send_invoice(callback.from_user.id, title="Mirus ТРИО", description="Premium для ТЕБЯ + 2 друзей на 30 дней!", payload="trio_30", currency="XTR", prices=[types.LabeledPrice(label="ТРИО", amount=599)]); await callback.answer(); return
+    m={"buy_7":(7,49,"7 дней"),"buy_30":(30,299,"30 дней"),"buy_90":(90,499,"90 дней")}
+    days,stars,label=m[callback.data]
+    await callback.message.answer_invoice(title=f"Mirus Premium — {label}", description="Безлимит", payload=f"premium_{days}", provider_token="", currency="XTR", prices=[types.LabeledPrice(label=f"Premium {label}", amount=stars)]); await callback.answer()
 @dp.pre_checkout_query()
-async def pre_checkout(q: types.PreCheckoutQuery):
-    await q.answer(ok=True)
-
+async def pre(q: types.PreCheckoutQuery): await q.answer(ok=True)
 @dp.message(F.successful_payment)
-async def success_pay(message: types.Message):
-    days = int(message.successful_payment.invoice_payload.split("_")[1])
-    new_until = add_premium(message.from_user.id, days)
-    await message.answer(
-        "🎉 <b>ДОБРО ПОЖАЛОВАТЬ В PREMIUM!</b> 👑\n\nТеперь у тебя:\n✅ Безлимит сообщений\n"
-        "✅ Безлимит картинок\n✅ Безлимит сайтов\n✅ Безлимит презентаций\n\n"
-        f"Premium до: <b>{new_until.strftime('%d.%m.%Y')}</b>\n\nНапиши мне что-нибудь — проверим силу Premium 😎",
-        parse_mode="HTML")
-
-# ============ САЙТ ============
-@dp.message(Command("site"))
-async def cmd_site(message: types.Message):
-    prompt = arg_of(message, "/site")
-    if not prompt:
-        left = get_site_left(message.from_user.id)
-        await message.answer(
-            "🌐 <b>Создание сайтов — Mirus AI</b>\n\nНапиши:\n<code>/site кофейня в Худжанде, меню, красиво</code>\n\n"
-            f"У тебя осталось сайтов сегодня: <b>{left}</b>\n\n👑 В Premium — <b>БЕЗЛИМИТ сайтов!</b>",
-            reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-    if not check_site_limit(message.from_user.id):
-        await message.answer(
-            "😅 <b>Твои 2 бесплатных сайта закончились!</b>\n\nХочешь делать сайты <b>БЕЗЛИМИТ?</b>\n\n"
-            "👑 В Premium:\n🌐 Сайты — БЕЗЛИМИТ\n📊 Презентации — БЕЗЛИМИТ\n💬 Сообщения — БЕЗЛИМИТ\n"
-            "🎨 Картинки — БЕЗЛИМИТ\n\n🔥 Всего 49 ⭐ — и делай сайты всю ночь! 👇",
-            reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-
-    lang = get_lang(message.from_user.id, message.from_user.language_code)
-    await message.answer(f"🌐 Делаю твой сайт: <b>{html.escape(prompt)}</b>... ⏳", parse_mode="HTML")
-    await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-
-    site_prompt = (
-        f"Сделай ПОЛНЫЙ готовый сайт в ОДНОМ HTML файле. Тема: {prompt}. Включи CSS внутри <style>, "
-        "JS внутри <script>. Дизайн современный, красивый, с картинками из unsplash, с анимациями, "
-        "мобильная версия. Верни ТОЛЬКО код HTML, без объяснений, без ```."
-    )
-    html_code = await ask_gemini(site_prompt, lang, is_premium=is_premium(message.from_user.id))
-    if not html_code or "<html" not in html_code.lower():
-        await message.answer("Не получилось, попробуй ещё раз 🙏")
-        return
-
-    html_code = html_code.replace("```html", "").replace("```", "").strip()
-    filename = f"site_{message.from_user.id}.html"
-    await asyncio.to_thread(lambda: open(filename, "w", encoding="utf-8").write(html_code))
-    await message.answer_document(
-        types.FSInputFile(filename),
-        caption=(f"✅ <b>Готов! Твой сайт: {html.escape(prompt)}</b>\n\n1. Скачай файл\n2. Открой в браузере\n3. Готово!\n\n"
-                 f"Осталось сайтов сегодня: <b>{get_site_left(message.from_user.id)}</b>\n👑 Хочешь безлимит? /premium"),
-        parse_mode="HTML")
-    try:
-        os.remove(filename)
-    except OSError:
-        pass
-
-# ============ ПРЕЗЕНТАЦИЯ ============
-@dp.message(Command("ppt"))
-async def cmd_ppt(message: types.Message):
-    prompt = arg_of(message, "/ppt")
-    if not prompt:
-        left = get_ppt_left(message.from_user.id)
-        await message.answer(
-            "📊 <b>Создание презентаций — Mirus AI</b>\n\nНапиши:\n<code>/ppt история Таджикистана, 7 слайдов</code>\n\n"
-            f"У тебя осталось презентаций сегодня: <b>{left}</b>\n\n👑 В Premium — <b>БЕЗЛИМИТ!</b>",
-            reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-    if not check_ppt_limit(message.from_user.id):
-        await message.answer(
-            "😅 <b>Твоя 1 бесплатная презентация закончилась!</b>\n\nХочешь <b>БЕЗЛИМИТ?</b>\n\n"
-            "👑 В Premium:\n📊 Презентации — БЕЗЛИМИТ\n🌐 Сайты — БЕЗЛИМИТ\n💬 Сообщения — БЕЗЛИМИТ\n"
-            "🎨 Картинки — БЕЗЛИМИТ\n\n🔥 Всего 49 ⭐ 👇",
-            reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-
-    lang = get_lang(message.from_user.id, message.from_user.language_code)
-    await message.answer(f"📊 Делаю презентацию: <b>{html.escape(prompt)}</b>... ⏳", parse_mode="HTML")
-    await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-
-    ppt_prompt = (
-        f"Сделай презентацию на тему: {prompt}. Верни строго в формате, каждый слайд так:\n"
-        "===СЛАЙД===\nЗАГОЛОВОК: ...\nТЕКСТ: 3-4 коротких пункта, каждый с новой строки с -. "
-        "Сделай 7 слайдов. Первый - титульный, последний - спасибо. Без лишних слов."
-    )
-    text = await ask_gemini(ppt_prompt, lang, is_premium=is_premium(message.from_user.id))
-    if not text or "СЛАЙД" not in text:
-        await message.answer("Не получилось, попробуй ещё раз 🙏")
-        return
-
-    prs = Presentation()
-    prs.slide_width = Inches(13.33)
-    prs.slide_height = Inches(7.5)
-
-    for s in text.split("===СЛАЙД==="):
-        s = s.strip()
-        if not s or "ЗАГОЛОВОК" not in s:
-            continue
-        try:
-            title = s.split("ЗАГОЛОВОК:")[1].split("ТЕКСТ:")[0].strip()
-            body = s.split("ТЕКСТ:")[1].strip()
-        except IndexError:
-            continue
-
-        slide = prs.slides.add_slide(prs.slide_layouts[6])
-        fill = slide.background.fill
-        fill.solid()
-        fill.fore_color.rgb = RGBColor(0x0F, 0x0F, 0x1A)
-
-        tb = slide.shapes.add_textbox(Inches(0.7), Inches(0.6), Inches(11.9), Inches(1.2))
-        tb.text_frame.word_wrap = True
-        p = tb.text_frame.paragraphs[0]
-        p.text = title
-        p.font.size = Pt(44)
-        p.font.bold = True
-        p.font.color.rgb = RGBColor(0xFF, 0xD7, 0x00)
-
-        tb2 = slide.shapes.add_textbox(Inches(0.7), Inches(2.2), Inches(11.9), Inches(4.5))
-        tb2.text_frame.word_wrap = True
-        first = True
-        for line in body.split("\n"):
-            line = line.strip().lstrip("-•* ").strip()
-            if not line:
-                continue
-            p = tb2.text_frame.paragraphs[0] if first else tb2.text_frame.add_paragraph()
-            first = False
-            p.text = f"• {line}"
-            p.font.size = Pt(24)
-            p.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-            p.space_after = Pt(14)
-
-        tb3 = slide.shapes.add_textbox(Inches(0.7), Inches(6.8), Inches(5), Inches(0.4))
-        p3 = tb3.text_frame.paragraphs[0]
-        p3.text = "Сделано в Mirus AI ✨"
-        p3.font.size = Pt(12)
-        p3.font.color.rgb = RGBColor(0x88, 0x88, 0x99)
-
-    filename = f"ppt_{message.from_user.id}.pptx"
-    await asyncio.to_thread(prs.save, filename)
-    await message.answer_document(
-        types.FSInputFile(filename),
-        caption=(f"✅ <b>Готово! Твоя презентация: {html.escape(prompt)}</b>\n\n"
-                 "Скачай и открывай в PowerPoint / Google Slides!\n\n"
-                 f"Осталось сегодня: <b>{get_ppt_left(message.from_user.id)}</b>\n👑 Хочешь безлимит? /premium"),
-        parse_mode="HTML")
-    try:
-        os.remove(filename)
-    except OSError:
-        pass
-
-# ============ КАРТИНКА ============
-@dp.message(Command("img"))
-async def cmd_img(message: types.Message):
-    prompt = arg_of(message, "/img")
-    if not prompt:
-        await message.answer("🎨 Напиши: <code>/img кот в космосе</code>", parse_mode="HTML")
-        return
-    if not check_img_limit(message.from_user.id):
-        await message.answer(
-            "🎨 <b>Картинки закончились!</b>\n\nТы уже нарисовал 10 картинок!\n\nХочешь <b>БЕЗЛИМИТ?</b> 👑\nВсего 49 ⭐ 👇",
-            reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-
-    await message.answer("🎨 Рисую... ⏳")
-    path = await gen_image(prompt)
-    if path:
-        await message.answer_photo(types.FSInputFile(path),
-                                   caption=f"🎨 {html.escape(prompt)}\nСделано в Mirus AI ✨")
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+async def pay(message: types.Message):
+    payload = message.successful_payment.invoice_payload
+    if payload == "trio_30":
+        code = "TRIO-" + ''.join(random.choices(string.digits, k=4)); add_premium(message.from_user.id, 30)
+        c=get_db(); c.execute("INSERT INTO trio_codes (code, owner_id, expires) VALUES (?,?,?)", (code, message.from_user.id, (datetime.now() + timedelta(days=30)).isoformat())); c.commit(); c.close()
+        await message.answer(f"🎉 ТРИО куплено! Код: `{code}`\nОтправь 2 друзьям! Пусть напишут `/join {code}`")
     else:
-        await message.answer("Не получилось, попробуй ещё раз 🙏")
+        days=int(payload.split("_")[1]); new=add_premium(message.from_user.id, days); await message.answer(f"🎉 Premium до {new.strftime('%d.%m.%Y')}! ♾️")
 
-# ============ ГОЛОСОВОЙ ============
-async def transcribe_voice(file_path):
-    def read_b64():
-        with open(file_path, "rb") as f:
-            return base64.b64encode(f.read()).decode()
-
-    audio_data = await asyncio.to_thread(read_b64)
-    payload = {"contents": [{"parts": [
-        {"text": "Расшифруй это голосовое сообщение дословно, только текст."},
-        {"inline_data": {"mime_type": "audio/ogg", "data": audio_data}},
-    ]}]}
-    headers = {"x-goog-api-key": GEMINI_KEY, "Content-Type": "application/json"}
-    try:
-        async with aiohttp.ClientSession() as s:
-            async with s.post(GEMINI_URL, json=payload, headers=headers,
-                              timeout=aiohttp.ClientTimeout(total=30)) as r:
-                data = await r.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
-    except Exception as e:
-        print("Voice error:", e)
-        return None
-
-async def text_to_voice(text, lang):
-    code = {"ru": "ru", "tj": "ru", "en": "en", "uz": "uz"}.get(lang, "ru")
-    path = f"voice_{random.randint(1, 999999)}.ogg"
-
-    def make():
-        gTTS(text=text[:500], lang=code).save(path)
-
-    await asyncio.to_thread(make)
-    return path
-
-@dp.message(F.voice)
-async def voice_handler(message: types.Message):
-    user_id = message.from_user.id
-    lang = get_lang(user_id, message.from_user.language_code)
-    if not check_msg_limit(user_id):
-        await message.answer("😅 <b>СТОП! Лимит закончился!</b>\n\n👑 С Premium безлимит! /premium",
-                             reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-
-    await message.answer("🎤 Слушаю...")
-    file = await bot.get_file(message.voice.file_id)
-    file_path = f"input_{user_id}.ogg"
-    await bot.download_file(file.file_path, file_path)
-    try:
-        text = await transcribe_voice(file_path)
-        if not text:
-            await message.answer("Не расслышал, повтори ещё раз 🎤")
-            return
-
-        await message.answer(f"Ты сказал: <i>{html.escape(text)}</i>", parse_mode="HTML")
-        ai_answer = await ask_gemini(text, lang, is_premium=is_premium(user_id))
-        if not ai_answer:
-            ai_answer = "ИИ сейчас перегружен, попробуй ещё раз через 10 секунд 🙏"
-        await message.answer(ai_answer)
-
-        if is_premium(user_id):
-            try:
-                vp = await text_to_voice(ai_answer, lang)
-                await message.answer_voice(types.FSInputFile(vp))
-                os.remove(vp)
-            except Exception as e:
-                print("TTS error:", e)
-    finally:
-        try:
-            os.remove(file_path)
-        except OSError:
-            pass
-
-# ============ ОБЫЧНЫЙ ЧАТ ============
-AD_COUNTER = {}
+async def do_site(message, prompt):
+    if not check_site_limit(message.from_user.id):
+        await message.answer("😅 Лимит сайтов (2). Хочешь безлимит? 👇", reply_markup=premium_keyboard()); return
+    await message.answer(f"🌐 Делаю сайт: {html.escape(prompt)}... ⏳")
+    code=await ask_gemini(f"Сделай ПОЛНЫЙ сайт в ОДНОМ HTML. Тема: {prompt}. CSS в <style>, JS в <script>. Красивый, картинки unsplash, анимации, мобильная версия. Верни ТОЛЬКО HTML.", get_lang(message.from_user.id), is_premium(message.from_user.id))
+    if not code or "<html" not in code.lower(): await message.answer("Не получилось, попробуй ещё раз 🙏"); return
+    code=code.replace("```html","").replace("```","").strip(); fn=f"site_{message.from_user.id}.html"; open(fn,"w",encoding="utf-8").write(code)
+    add_file(message.from_user.id, "site", prompt); add_xp(message.from_user.id, 30)
+    await message.answer_document(types.FSInputFile(fn), caption=f"✅ Готово! Сайт: {html.escape(prompt)}")
+    try: os.remove(fn)
+    except: pass
+async def do_ppt(message, prompt):
+    if not check_ppt_limit(message.from_user.id):
+        await message.answer("😅 Лимит презентаций (1). Хочешь безлимит? 👇", reply_markup=premium_keyboard()); return
+    await message.answer(f"📊 Делаю презентацию: {html.escape(prompt)}... ⏳")
+    text=await ask_gemini(f"Презентация на тему: {prompt}. Верни строго:\n===СЛАЙД===\nЗАГОЛОВОК:...\nТЕКСТ: 3-4 пункта. 7 слайдов.", get_lang(message.from_user.id), is_premium(message.from_user.id))
+    if not text or "СЛАЙД" not in text: await message.answer("Не получилось, попробуй ещё раз 🙏"); return
+    prs=Presentation(); prs.slide_width=Inches(13.33); prs.slide_height=Inches(7.5)
+    for s in text.split("===СЛАЙД==="):
+        s=s.strip()
+        if not s or "ЗАГОЛОВОК" not in s: continue
+        try: title=s.split("ЗАГОЛОВОК:")[1].split("ТЕКСТ:")[0].strip(); body=s.split("ТЕКСТ:")[1].strip()
+        except: continue
+        slide=prs.slides.add_slide(prs.slide_layouts[6]); fill=slide.background.fill; fill.solid(); fill.fore_color.rgb=RGBColor(0x0F,0x0F,0x1A)
+        tb=slide.shapes.add_textbox(Inches(0.7),Inches(0.6),Inches(11.9),Inches(1.2)); tf=tb.text_frame; tf.word_wrap=True; p=tf.paragraphs[0]; p.text=title; p.font.size=Pt(44); p.font.bold=True; p.font.color.rgb=RGBColor(0xFF,0xD7,0x00)
+        tb2=slide.shapes.add_textbox(Inches(0.7),Inches(2.2),Inches(11.9),Inches(4.5)); tf2=tb2.text_frame; tf2.word_wrap=True
+        for i,line in enumerate(body.split("\n")):
+            line=line.strip().lstrip("-•* ").strip()
+            if not line: continue
+            p=tf2.paragraphs[0] if i==0 else tf2.add_paragraph(); p.text=f"• {line}"; p.font.size=Pt(24); p.font.color.rgb=RGBColor(0xFF,0xFF,0xFF); p.space_after=Pt(14)
+        tb3=slide.shapes.add_textbox(Inches(0.7),Inches(6.8),Inches(5),Inches(0.4)); p3=tb3.text_frame.paragraphs[0]; p3.text="Сделано в Mirus AI ✨"; p3.font.size=Pt(12); p3.font.color.rgb=RGBColor(0x88,0x88,0x99)
+    fn=f"ppt_{message.from_user.id}.pptx"; prs.save(fn); add_file(message.from_user.id, "ppt", prompt); add_xp(message.from_user.id, 30)
+    await message.answer_document(types.FSInputFile(fn), caption=f"✅ Готово! Презентация: {html.escape(prompt)}")
+    try: os.remove(fn)
+    except: pass
+async def do_img(message, prompt):
+    if not check_img_limit(message.from_user.id):
+        await message.answer("😅 Лимит картинок (10). Хочешь безлимит? 👇", reply_markup=premium_keyboard()); return
+    await message.answer("🎨 Рисую... ⏳")
+    path=await gen_image(prompt)
+    if path: add_file(message.from_user.id, "image", prompt); add_xp(message.from_user.id, 20); await message.answer_photo(types.FSInputFile(path), caption=f"🎨 {html.escape(prompt)}")
+    else: await message.answer("Не получилось, попробуй ещё раз 🙏")
+    try: os.remove(path)
+    except: pass
+async def do_music(message, query):
+    if not check_music_limit(message.from_user.id):
+        await message.answer("😅 Лимит музыки (5). Хочешь безлимит? 👇", reply_markup=premium_keyboard()); return
+    await message.answer(f"🎵 Ищу: {html.escape(query)}... ⏳")
+    res=await search_music(query)
+    if not res: await message.answer("Не нашёл, попробуй другое имя 🙏"); return
+    for r in res[:3]:
+        await message.answer(f"🎵 <b>{html.escape(r.get('trackName',''))}</b> — {html.escape(r.get('artistName',''))}\n<a href='{r.get('previewUrl','')}'>▶️ Слушать 30 сек</a>\n<a href='{r.get('trackViewUrl','')}'>Открыть в Apple Music</a>", parse_mode="HTML")
+async def do_radio(message, mood):
+    moods = {"весёлое": "happy pop dance", "грустное": "sad chill piano", "учёбы": "lofi study beats", "спорт": "workout gym energy", "весело": "happy pop dance", "грустно": "sad chill piano"}
+    q = moods.get(mood, "top hits pop")
+    await message.answer(f"📻 Радио «{mood}» — включаю! 🎧")
+    await do_music(message, q)
 
 @dp.message(F.text)
-async def chat(message: types.Message):
-    text = message.text or ""
-    if text.startswith("/"):
-        return
-    user_id = message.from_user.id
-    lang = get_lang(user_id, message.from_user.language_code)
-
-    if not check_msg_limit(user_id):
-        await message.answer(
-            "😅 <b>СТОП! Лимит закончился!</b>\n\nТы задал уже <b>300 вопросов</b> сегодня 🔥\n\n"
-            "👑 <b>С Premium ты бы сейчас не ждал до завтра!</b>\n\n✅ Сообщения — БЕЗЛИМИТ\n✅ Картинки — БЕЗЛИМИТ\n"
-            "✅ Сайты — БЕЗЛИМИТ\n✅ Презентации — БЕЗЛИМИТ\n\n🔥 <b>Всего 49 ⭐ — и ты снова в игре!</b> 👇",
-            reply_markup=premium_keyboard(), parse_mode="HTML")
-        return
-
+async def agent_chat(message: types.Message):
+    uid=message.from_user.id; lang=get_lang(uid); text=(message.text or "").strip()
+    if text.startswith("/"): return
+    low=text.lower()
+    if not check_msg_limit(uid):
+        await message.answer("😅 Лимит сообщений (300). Хочешь безлимит? 👇", reply_markup=premium_keyboard()); return
     await bot.send_chat_action(message.chat.id, ChatAction.TYPING)
-    ans = await ask_gemini(text, lang, is_premium=is_premium(user_id))
-    if not ans:
-        ans = "ИИ сейчас перегружен, попробуй ещё раз через 10 секунд 🙏"
-    await message.answer(ans)
+    mem = get_memory(uid); row = get_user_row(uid); style = row["style"] if row and row["style"] else "друг"; voice_mode = row["voice_mode"] if row else 0
+    lvl_up = add_xp(uid, 5)
+    if "говори коротко" in low: c=get_db(); c.execute("UPDATE users SET style='коротко' WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Понял! Теперь говорю коротко ✅"); return
+    if "говори как учитель" in low: c=get_db(); c.execute("UPDATE users SET style='учитель' WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Понял! Теперь как учитель 📚"); return
+    if "говори как друг" in low: c=get_db(); c.execute("UPDATE users SET style='друг' WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Понял! Снова как друг 😎"); return
+    if "говори на таджикском" in low: c=get_db(); c.execute("UPDATE users SET lang='tj' WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Фаҳмидам! Акнун ба тоҷикӣ гап мезанам 🇹🇯"); return
+    if "говори на русском" in low: c=get_db(); c.execute("UPDATE users SET lang='ru' WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Понял! Снова на русском 🇷🇺"); return
+    if "включи голос" in low: c=get_db(); c.execute("UPDATE users SET voice_mode=1 WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Голос включён! 🎙️ Теперь я буду отвечать голосом."); return
+    if "выключи голос" in low: c=get_db(); c.execute("UPDATE users SET voice_mode=0 WHERE user_id=?", (uid,)); c.commit(); c.close(); await message.answer("Голос выключен. Отвечаю текстом."); return
+    if "меня зовут" in low:
+        name = text.split("меня зовут")[-1].strip(); save_memory(uid, "name", name); await message.answer(f"Запомнил, {name}! ✅ Теперь я помню тебя всегда."); return
+    if "я учусь в" in low or "моя школа" in low: save_memory(uid, "school", text); await message.answer("Запомнил школу! 🏫"); return
+    if "я люблю" in low: save_memory(uid, "likes", text); await message.answer("Запомнил, что ты любишь! ❤️"); return
+    if "мой уровень" in low or "мой xp" in low:
+        r=get_user_row(uid); await message.answer(f"🏆 Твой уровень: {r['level'] if r else 1}\n⭐ XP: {r['xp'] if r else 0}\n\nЧем больше пользуешься Mirus — тем выше уровень!"); return
+    if "мои файлы" in low or "мои сайты" in low:
+        c=get_db(); rows=c.execute("SELECT type, title, date FROM my_files WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall(); c.close()
+        if not rows: await message.answer("У тебя пока нет файлов. Сделай сайт или презентацию!"); return
+        txt="🗂️ <b>Твои файлы:</b>\n\n" + "\n".join([f"• {r['type']} — {html.escape(r['title'])} ({r['date']})" for r in rows]); await message.answer(txt, parse_mode="HTML"); return
+    if "давай играть" in low or "викторина" in low or "игра" in low:
+        q = random.choice([("Столица Таджикистана?", "Душанбе"), ("2+2*2 = ?", "6"), ("Самая большая планета?", "Юпитер")])
+        save_memory(uid, "quiz_answer", q[1]); await message.answer(f"🎮 Викторина!\n\n{q[0]}\n\nНапиши ответ!"); return
+    if mem.get("quiz_answer") and low == mem.get("quiz_answer","").lower():
+        await message.answer("🎉 Правильно! Ты молодец! +50 XP"); add_xp(uid, 50); save_memory(uid, "quiz_answer", ""); return
+    if any(w in low for w in ["запиши домашку", "запиши домашнее", "домашка", "запиши в дневник", "запиши цель", "запиши урок", "запиши расписание"]):
+        typ = "homework" if "домашк" in low else "diary"
+        clean = text
+        for w in ["запиши домашку", "запиши", "домашка", "в дневник", "пожалуйста"]: clean = clean.replace(w, "").replace(w.capitalize(), "")
+        add_diary(uid, typ, clean.strip() or text); await message.answer(f"✅ Записал! 📝\n{clean.strip()}\n\nНапиши «покажи домашку»"); return
+    if "покажи домашку" in low or "моя домашка" in low or "что задали" in low:
+        c=get_db(); rows=c.execute("SELECT text, date FROM diary WHERE user_id=? AND type='homework' AND done=0 ORDER BY id DESC", (uid,)).fetchall(); c.close()
+        if not rows: await message.answer("Домашки нет! Отдыхай 😎"); return
+        txt="📚 <b>Твоя домашка:</b>\n\n" + "\n".join([f"• {r['text']} ({r['date']})" for r in rows]); await message.answer(txt, parse_mode="HTML"); return
+    if "напомни" in low:
+        c=get_db(); c.execute("INSERT INTO reminders (user_id, text, time) VALUES (?,?,?)", (uid, text, str(datetime.now()+timedelta(hours=12)))); c.commit(); c.close(); await message.answer(f"Понял! 🔔 Я сам напомню:\n«{text}»"); return
+    if "покажи график" in low or "график расходов" in low:
+        fp = await make_chart(uid)
+        if fp: await message.answer_photo(types.FSInputFile(fp), caption="📊 Твои расходы за неделю!")
+        else: await message.answer("Пока нет расходов для графика. Напиши: «Я потратил 24 сомони на школу»")
+        try: os.remove(fp)
+        except: pass
+        return
+    m=re.search(r'(потратил|потратила|купил|купила|заплатил|расход|потрачено|стоил|стоит)\D*(\d+(?:[.,]\d+)?)', low)
+    if m or ("сомони" in low and any(c.isdigit() for c in low)):
+        nums=re.findall(r'\d+(?:[.,]\d+)?', text)
+        if nums:
+            amount=float(nums[0].replace(",",".")); cat="Другое"
+            if "на " in low: cat=text.lower().split("на ")[-1].strip()[:30]
+            elif "за " in low: cat=text.lower().split("за ")[-1].strip()[:30]
+            c=get_db(); c.execute("INSERT INTO expenses (user_id, amount, category, text, date) VALUES (?,?,?,?,?)", (uid, amount, cat, text, str(date.today()))); c.commit()
+            total=c.execute("SELECT SUM(amount) FROM expenses WHERE user_id=? AND date=?", (uid, str(date.today()))).fetchone()[0]; c.close()
+            await message.answer(f"✅ Добавил: <b>{amount} сомони — {html.escape(cat)}</b>\n\n📊 Сегодня: <b>{total} сомони</b>", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📱 Посмотреть в приложении", web_app=types.WebAppInfo(url=APP_URL))],[InlineKeyboardButton(text="📊 Покажи график", callback_data="menu_money")]])); return
+    if any(w in low for w in ["сколько я потратил", "мои расходы", "покажи расходы", "баланс"]):
+        c=get_db(); rows=c.execute("SELECT * FROM expenses WHERE user_id=? ORDER BY id DESC LIMIT 10", (uid,)).fetchall(); total=c.execute("SELECT SUM(amount) FROM expenses WHERE user_id=? AND date=?", (uid, str(date.today()))).fetchone()[0] or 0; c.close()
+        if not rows: await message.answer("Расходов нет. Напиши: «Я потратил 24 сомони на школу»"); return
+        txt="💰 <b>Твои расходы:</b>\n\n" + "\n".join([f"• {r['amount']} сом — {html.escape(r['category'])}" for r in rows]) + f"\n\n<b>Сегодня: {total} сомони</b>"; await message.answer(txt, parse_mode="HTML"); return
+    if any(w in low for w in ["презентац", "слайд"]):
+        topic=text
+        for w in ["создай","сделай","презентацию","презентация","про","пожалуйста"]: topic=topic.replace(w,"").replace(w.capitalize(),"")
+        await do_ppt(message, topic.strip() or text); return
+    if any(w in low for w in ["сайт", "веб"]):
+        topic=text
+        for w in ["создай","сделай","сайт","пожалуйста"]: topic=topic.replace(w,"").replace(w.capitalize(),"")
+        await do_site(message, topic.strip() or text); return
+    if any(w in low for w in ["нарисуй", "рисунок", "картинк"]):
+        topic=text
+        for w in ["нарисуй","создай","сделай","картинку","картинка","пожалуйста"]: topic=topic.replace(w,"").replace(w.capitalize(),"")
+        await do_img(message, topic.strip() or text); return
+    if "радио" in low:
+        mood = "весёлое" if "весёл" in low or "весел" in low else "грустное" if "груст" in low else "учёбы" if "учёб" in low or "учеб" in low else "спорт" if "спорт" in low else "весёлое"
+        await do_radio(message, mood); return
+    if any(w in low for w in ["музык", "песн", "найди трек", "включи"]):
+        q=text
+        for w in ["найди","музыку","песню","включи","пожалуйста"]: q=q.replace(w,"").replace(w.capitalize(),"")
+        await do_music(message, q.strip() or text); return
+    if "сделай всё" in low or "сделай все за меня" in low:
+        await message.answer("🔥 Режим «Сделай всё за меня»!\n\nНапиши что нужно, например:\n«Завтра урок, надо презентацию про Землю, сайт и картинку» — я сделаю всё 3 сразу!")
+        return
+    name = mem.get("name", ""); context = f"Пользователя зовут {name}. " if name else ""
+    ans=await ask_gemini(context + text, lang, is_premium(uid), style)
+    if not ans: ans="ИИ перегружен, попробуй через 10 сек 🙏"
+    if lvl_up: ans += f"\n\n🎉 Новый уровень! Теперь у тебя {lvl_up} уровень! 🏆"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔊 Слушать голосом", callback_data="tts_1"), InlineKeyboardButton(text="📋 Меню", callback_data="menu_")]])
+    if voice_mode:
+        fp = await speak(ans, 'ru')
+        if fp: await message.answer_voice(types.FSInputFile(fp), caption=ans[:900])
+        else: await message.answer(ans, reply_markup=kb)
+        try: os.remove(fp)
+        except: pass
+    else:
+        await message.answer(ans, reply_markup=kb)
 
-    if not is_premium(user_id):
-        AD_COUNTER[user_id] = AD_COUNTER.get(user_id, 0) + 1
-        if AD_COUNTER[user_id] % 20 == 0:
-            await message.answer(
-                "💡 <b>Лайфхак:</b> Ты уже задал 20 вопросов!\n\nС Premium ответы в 2 раза длиннее + безлимит всего!\n\n"
-                "👑 Попробовать за 49 ⭐ 👇",
-                reply_markup=premium_keyboard(), parse_mode="HTML")
+@dp.callback_query(F.data.startswith("tts_"))
+async def tts_cb(callback: CallbackQuery):
+    text = callback.message.text or "Привет"
+    fp = await speak(text)
+    if fp: await callback.message.answer_voice(types.FSInputFile(fp))
+    else: await callback.answer("Не получилось", show_alert=True)
+    try: os.remove(fp)
+    except: pass
+    await callback.answer()
 
-# ============ ЗАПУСК ============
+async def transcribe_voice(path):
+    with open(path,"rb") as f: audio=base64.b64encode(f.read()).decode()
+    url=f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+    payload={"contents":[{"parts":[{"text":"Расшифруй дословно, только текст."},{"inline_data":{"mime_type":"audio/ogg","data":audio}}]}]}
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.post(url, json=payload, timeout=30) as r:
+                d=await r.json(); return d["candidates"][0]["content"]["parts"][0]["text"]
+    except: return None
+@dp.message(F.voice)
+async def voice_handler(message: types.Message):
+    await message.answer("🎤 Слушаю...")
+    f=await bot.get_file(message.voice.file_id); fp=f"input_{message.from_user.id}.ogg"; await bot.download_file(f.file_path, fp)
+    text=await transcribe_voice(fp)
+    if not text: await message.answer("Не расслышал, повтори 🎤"); return
+    await message.answer(f"Ты сказал: <i>{html.escape(text)}</i>", parse_mode="HTML")
+    message.text=text; await agent_chat(message)
+    try: os.remove(fp)
+    except: pass
+
+async def auto_reminder_loop():
+    while True:
+        await asyncio.sleep(3600)
+        c=get_db(); rows=c.execute("SELECT DISTINCT user_id FROM diary WHERE done=0").fetchall()
+        for r in rows:
+            mem=get_memory(r["user_id"]); name=mem.get("name","друг")
+            try: await bot.send_message(r["user_id"], f"Привет, {name}! 👋\nУ тебя есть домашка. Напиши «покажи домашку»")
+            except: pass
+        c.close()
 async def main():
-    init_db()
-    threading.Thread(target=run_web, daemon=True).start()
+    asyncio.create_task(auto_reminder_loop())
     await dp.start_polling(bot)
-
-if __name__ == "__main__":
-    asyncio.run(main())
+if __name__=="__main__": asyncio.run(main())
