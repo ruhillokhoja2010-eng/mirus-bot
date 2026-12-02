@@ -1,6 +1,6 @@
 # ============================================================
 # MIRUS V3 - FINAL - ВСЁ В ОДНОМ
-# Создатель: Рухиллоходжа
+# Разработчик : Рухиллоходжа
 # Агент + Голос + Музыка + Радио + Расходы + Графики + Сайт
 # + Презентация + Картинка + Память + Дневник + Домашка
 # + Напоминания + Настройки + Уровни + Игры + Файлы
@@ -23,7 +23,7 @@ from pptx.dml.color import RGBColor
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_KEY = os.getenv("GEMINI_KEY")
 OPENAI_KEY = os.getenv("OPENAI_KEY")
-ADMIN_ID = 812345678  # <-- ВСТАВЬ СВОЙ ID из @userinfobot, Рухиллоходжа!
+ADMIN_ID = 7306883771  # <-- ВСТАВЬ СВОЙ ID из @userinfobot, Рухиллоходжа!
 DB_FILE = "mirus.db"
 APP_URL = "https://everyday-money-minder.lovable.app/app.html"
 bot = Bot(token=BOT_TOKEN)
