@@ -1,11 +1,10 @@
 # ============================================================
 # MIRUS V3 - FINAL - ВСЁ В ОДНОМ
-# Разработчик : Рухиллоходжа
+# разработчик: ruhillokhoja
 # Агент + Голос + Музыка + Радио + Расходы + Графики + Сайт
 # + Презентация + Картинка + Память + Дневник + Домашка
 # + Напоминания + Настройки + Уровни + Игры + Файлы
 # + Premium + ТРИО + /give + Моё Приложение Lovable
-# + ИИ: Gemini -> OpenAI -> Pollinations (запасной)
 # ============================================================
 import os, sqlite3, random, string, re, html, json, base64, asyncio, threading, urllib.parse
 from datetime import datetime, timedelta, date
@@ -22,8 +21,7 @@ from pptx.dml.color import RGBColor
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_KEY = os.getenv("GEMINI_KEY")
-OPENAI_KEY = os.getenv("OPENAI_KEY")
-ADMIN_ID = 7306883771  # <-- ВСТАВЬ СВОЙ ID из @userinfobot, Рухиллоходжа!
+ADMIN_ID = 7306883771|  # <-- ВСТАВЬ СВОЙ ID из @userinfobot, Рухиллоходжа!
 DB_FILE = "mirus.db"
 APP_URL = "https://everyday-money-minder.lovable.app/app.html"
 bot = Bot(token=BOT_TOKEN)
@@ -136,44 +134,22 @@ async def ask_gemini(prompt, lang="ru", is_prem=False, style="друг"):
     lang_map = {"ru": "Отвечай на русском.", "tj": "Отвечай на таджикском.", "en": "Answer in English.", "uz": "O'zbek tilida javob ber."}
     style_map = {"друг": "Говори как лучший друг, весело, коротко, с эмодзи.", "учитель": "Говори как умный учитель, подробно.", "коротко": "Отвечай очень коротко, 1-2 предложения."}
     system = f"Ты Mirus AI - личный агент. {lang_map.get(lang,'Отвечай на русском.')} {style_map.get(style,'Говори как друг.')}"
-    # 1. GEMINI - главный
     if GEMINI_KEY:
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
-            payload = {"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}], "generationConfig": {"maxOutputTokens": 3000 if is_prem else 1200, "temperature": 0.8}}
-            async with aiohttp.ClientSession() as s:
-                async with s.post(url, json=payload, timeout=30) as r:
-                    data = await r.json()
-                    if "candidates" in data:
-                        print("✅ Ответ от Gemini")
-                        return data["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception as e:
-            print("❌ Gemini упал:", e)
-    # 2. OPENAI - запасной, если Gemini не работает
-    if OPENAI_KEY:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}"
+        payload = {"contents": [{"parts": [{"text": system + "\n\n" + prompt}]}], "generationConfig": {"maxOutputTokens": 3000 if is_prem else 1200, "temperature": 0.8}}
         try:
             async with aiohttp.ClientSession() as s:
-                async with s.post("https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {OPENAI_KEY}", "Content-Type": "application/json"},
-                    json={"model": "gpt-4o-mini", "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}], "max_tokens": 3000 if is_prem else 1200, "temperature": 0.8},
-                    timeout=30) as r:
+                async with s.post(url, json=payload, timeout=60) as r:
                     data = await r.json()
-                    if "choices" in data:
-                        print("✅ Ответ от OpenAI")
-                        return data["choices"][0]["message"]["content"]
-        except Exception as e:
-            print("❌ OpenAI упал:", e)
-    # 3. POLLINATIONS - бесплатный, самый последний запасной
+                    if "candidates" in data: return data["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as e: print("Gemini", e)
     try:
         url2 = f"https://text.pollinations.ai/{urllib.parse.quote(system + chr(10)+chr(10) + prompt)}?model=openai"
         async with aiohttp.ClientSession() as s:
-            async with s.get(url2, timeout=30) as r:
+            async with s.get(url2, timeout=60) as r:
                 txt = await r.text()
-                if txt and len(txt) > 5:
-                    print("✅ Ответ от Pollinations")
-                    return txt
-    except Exception as e:
-        print("❌ Pollinations упал:", e)
+                if txt and len(txt) > 5: return txt
+    except: pass
     return None
 
 async def gen_image(prompt):
